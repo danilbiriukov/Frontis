@@ -615,6 +615,7 @@ export function createResult(report: Report, context: IResultContext): FrontisRe
     durationMs: report.duration,
     score: projectScore(indicators.map(({ status }) => status)),
     ...(context.importMap === undefined ? {} : { importMap: context.importMap }),
+    ...(context.upgradeImpact === undefined ? {} : { upgradeImpact: context.upgradeImpact }),
     indicators,
     recommendations: buildRecommendations(findings).flatMap(({ module, importance, current, target, description }) => (
       module === 'project-info' ? [] : [{ importance, indicator: indicatorByModule[module], now: current, target, text: description }]

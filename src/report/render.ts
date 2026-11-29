@@ -19,6 +19,7 @@ export interface GenerateReportOptions {
   result?: FrontisResult;
   report?: Report;
   noData?: readonly PluginNoData[];
+  upgradeImpact?: FrontisResult['upgradeImpact'];
   runAt?: string;
   durationMs?: number;
   durations?: ReadonlyMap<string, number>;
@@ -687,6 +688,45 @@ function renderImportMap(map: FrontisResult['importMap']): string {
   </section>`;
 }
 
+function renderUpgradeImpact(impact: FrontisResult['upgradeImpact']): string {
+  if (impact === undefined) {
+    return '';
+  }
+  const { target, currentVersion } = impact;
+  const versions = currentVersion === undefined
+    ? `целевая версия <code>${escapeHtml(target.version)}</code>`
+    : `с <code>${escapeHtml(currentVersion)}</code> до <code>${escapeHtml(target.version)}</code>`;
+  let content: string;
+  if (impact.status === 'no-data') {
+    content = `<p class="callout">${escapeHtml(impact.reason)}</p>`;
+  } else {
+    const { findings, checkedImports, skippedImports } = impact;
+    const rows = findings.map(({ file, line, specifier, exportedName }) => `<tr>
+      <td><code>${escapeHtml(exportedName)}</code></td>
+      <td><code>${escapeHtml(specifier)}</code></td>
+      <td><code>${escapeHtml(file)}:${escapeHtml(line)}</code></td>
+    </tr>`).join('');
+    const details = rows === ''
+      ? `<p class="empty-state">${checkedImports === 0 ? 'Именованные импорты для проверки не найдены.' : 'Среди проверенных импортов исчезнувших экспортов нет.'}</p>`
+      : `<div class="table-wrapper" role="region" aria-label="Импорты исчезнувших экспортов" tabindex="0">
+        <table class="summary-table">
+          <thead><tr><th scope="col">Исчезнувший экспорт</th><th scope="col">Импорт из</th><th scope="col">Файл и строка</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+    content = `<p>Проверено импортов: ${checkedImports}. Пропущено: ${skippedImports}.</p>${details}`;
+  }
+  return `<section class="section" id="upgrade-impact" aria-labelledby="upgrade-impact-title">
+    <div class="section-heading">
+      <h2 class="section-title" id="upgrade-impact-title">Влияние обновления зависимости</h2>
+      ${impact.status === 'no-data' ? renderStatus('no-data') : ''}
+    </div>
+    <p><code>${escapeHtml(target.name)}</code>, ${versions}.</p>
+    ${content}
+    <p class="limit-note">Проверяется наличие именованных экспортов в декларациях типов. Изменения сигнатур и поведения пакета требуют отдельной проверки.</p>
+  </section>`;
+}
+
 function diagnosticIndicators(noData: readonly PluginNoData[]): IResultIndicator[] {
   return (Object.entries(indicatorChecks) as [IResultIndicator['id'], readonly IResultCheck['id'][]][]).flatMap(([id, ids]) => {
     const checks = ids.flatMap((checkId): IResultCheck[] => {
@@ -761,6 +801,7 @@ export function generateHtmlReport(options: GenerateReportOptions): string {
       ${result ? renderRecommendations(result) : renderDiagnostics(noData)}
       ${renderIndicators(indicators, options)}
       ${renderFindingsSections(indicators.filter(({ id }) => id !== 'unusedCode'))}
+      ${renderUpgradeImpact(result?.upgradeImpact ?? options.upgradeImpact)}
       ${renderImportMap(result?.importMap)}
       ${knip === undefined ? '' : renderFindingsSections([knip])}
       ${renderOverviewDetails(indicators, options)}

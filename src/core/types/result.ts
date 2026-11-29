@@ -1,5 +1,6 @@
 import type { AuditReport, Issue } from '@code-pushup/models';
 import type { ImportMapData } from '../../collectors/import-map.js';
+import type { UpgradeImpact } from '../../collectors/upgrade-impact.js';
 import type { ModuleName, ResolvedConfig, Thresholds } from '../config.js';
 import type { Finding, Importance } from '../importance.js';
 import type { PluginNoData, PluginProblem } from '../plugin-guard.js';
@@ -67,6 +68,7 @@ export interface IResultContext {
   thresholds: Thresholds;
   noData: readonly PluginNoData[];
   importMap?: TImportMapResult;
+  upgradeImpact?: UpgradeImpact;
 }
 
 export interface FrontisResult {
@@ -78,6 +80,7 @@ export interface FrontisResult {
   durationMs: number;
   score: Score;
   importMap?: TImportMapResult;
+  upgradeImpact?: UpgradeImpact;
   indicators: IResultIndicator[];
   recommendations: {
     importance: Importance;
