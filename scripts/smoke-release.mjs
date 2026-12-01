@@ -42,7 +42,8 @@ export default defineConfig({
   const size = build?.audits.find(({ slug }) => slug === 'size-bytes');
   assert.equal(size?.value, Buffer.byteLength(bundle), 'Размер файла сборки в report.json');
   assert.equal(result.indicators.find(({ id }) => id === 'buildSize')?.status, 'ok', 'Статус сборки в result.json');
-  assert(html.includes(`Frontis v${version}`), 'Версия Frontis в HTML-отчёте');
+  const htmlVersion = html.match(/<strong>Frontis<\/strong><span>Версия ([^\s<]+)/)?.[1];
+  assert.equal(htmlVersion, installedVersion, 'Версия Frontis в HTML-отчёте');
 } finally {
   rmSync(project, { recursive: true, force: true });
 }
