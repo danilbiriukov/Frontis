@@ -6,16 +6,25 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { parseUpgradeTarget } from '../dist/collectors/upgrade-impact.js';
+import { checkRequirements, collectUpgradeImpact, parseUpgradeTarget } from '../dist/collectors/upgrade-impact.js';
 import { npmInProject } from '../dist/plugins/npm-process.js';
 
 const cli = join(import.meta.dirname, '..', 'dist', 'cli.js');
 const exec = promisify(execFile);
 const name = '@frontis-fixture/example';
 
+const requirements = {
+  '2.0.0': {
+    engines: { node: '>=99' },
+    peerDependencies: { react: '^19.0.0', 'react-dom': '^19.0.0', 'optional-peer': '^1.0.0' },
+    peerDependenciesMeta: { 'optional-peer': { optional: true } },
+  },
+  '2.0.1': { engines: { node: '>=18' }, peerDependencies: { react: '^18.0.0' } },
+};
+
 function manifest(version) {
   return {
-    name, version, type: 'module',
+    name, version, type: 'module', ...requirements[version],
     exports: { '.': { types: './index.d.ts' }, './sub': { types: './sub.d.ts' } },
     scripts: { preinstall: 'node -e "process.exit(83)"' },
   };
@@ -93,6 +102,7 @@ test('карта отличает исчезнувшие используемы�
     'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: {} }),
     [`${installed}/package.json`]: JSON.stringify(manifest('1.0.0')),
     [`${installed}/api.d.ts`]: baseApi,
+    'node_modules/react/package.json': JSON.stringify({ name: 'react', version: '18.3.1' }),
   };
   const modules = Object.fromEntries(
     ['audit', 'outdated', 'knip', 'lint', 'prettier', 'coverage', 'node-version'].map((key) => [key, { enabled: false }]),
@@ -134,22 +144,85 @@ test('карта отличает исчезнувшие используемы�
       { file: 'src/main.ts', line: 3, specifier: name, exportedName: 'removed' },
       { file: 'src/main.ts', line: 5, specifier: `${name}/sub`, exportedName: 'RemovedType' },
     ],
+    requirements: {
+      status: 'ok',
+      items: [
+        { kind: 'node', name: 'Node.js', range: '>=99', installedVersion: process.versions.node, status: 'incompatible' },
+        { kind: 'peer', name: 'optional-peer', range: '^1.0.0', status: 'optional-missing' },
+        { kind: 'peer', name: 'react', range: '^19.0.0', installedVersion: '18.3.1', status: 'incompatible' },
+        { kind: 'peer', name: 'react-dom', range: '^19.0.0', status: 'missing' },
+      ],
+    },
   });
   assert.match(html, /Влияние обновления зависимости/);
   assert.match(html, /<code>src\/main\.ts:3<\/code>/);
   assert.match(html, /<code>RemovedType<\/code>/);
+  assert.match(html, /Требования целевой версии/);
+  assert.match(html, /Несовместимых требований: 2\. Не установлено обязательных peer-зависимостей: 1\./);
 
   const compatible = await run('2.0.1');
   assert.equal(compatible.result.upgradeImpact.checkedImports, 3);
   assert.deepEqual(compatible.result.upgradeImpact.findings, []);
+  assert.deepEqual(compatible.result.upgradeImpact.requirements.items.map(({ name, status }) => [name, status]), [
+    ['Node.js', 'satisfied'], ['react', 'satisfied'],
+  ]);
+  assert.match(compatible.html, /Несовместимых требований нет/);
   assert.deepEqual(compatible.result.score, result.score);
   assert.match(compatible.html, /Среди проверенных импортов исчезнувших экспортов нет/);
 
   const unavailable = await run('3.0.0');
   assert.equal(unavailable.result.upgradeImpact.status, 'no-data');
   assert.match(unavailable.html, /Не удалось получить целевую версию/);
+  assert.equal(unavailable.result.upgradeImpact.requirements.status, 'no-data');
+  assert.match(unavailable.html, /Не удалось получить метаданные целевой версии/);
   assert.deepEqual(unavailable.result.score, result.score);
   for (const [file, content] of Object.entries(unchanged)) {
     assert.equal(await readFile(join(project, file), 'utf8'), content);
   }
+
+  const plain = join(fixture, 'plain');
+  await writeFiles(plain, {
+    'package.json': JSON.stringify({ name: 'plain-app', dependencies: { [name]: '1.0.0' } }),
+    [`${installed}/package.json`]: JSON.stringify(manifest('1.0.0')),
+    '.npmrc': `registry=${url}\n`,
+    'src/main.js': `import { kept } from '${name}';\n`,
+  });
+  const previous = process.env.npm_config_userconfig;
+  process.env.npm_config_userconfig = env.npm_config_userconfig;
+  t.after(() => {
+    if (previous === undefined) delete process.env.npm_config_userconfig;
+    else process.env.npm_config_userconfig = previous;
+  });
+  const withoutTypes = await collectUpgradeImpact(plain, { name, version: '2.0.1' });
+  assert.equal(withoutTypes.status, 'no-data');
+  assert.deepEqual(withoutTypes.requirements.items.map(({ name, status }) => [name, status]), [
+    ['Node.js', 'satisfied'], ['react', 'missing'],
+  ]);
+});
+
+test('требования целевой версии сверяются с Node.js и установленными peer-зависимостями', () => {
+  const installed = { react: '18.3.1', 'react-dom': '19.1.0', typescript: '5.9.3' };
+  const items = checkRequirements({
+    engines: { node: '^20.19.0 || >=22.12.0' },
+    peerDependencies: {
+      react: '^19.0.0',
+      'react-dom': '^19.0.0',
+      typescript: '>=5',
+      vue: '^3.0.0',
+      'optional-peer': '^1.0.0',
+    },
+    peerDependenciesMeta: { 'optional-peer': { optional: true }, typescript: { optional: true } },
+  }, '22.11.0', (peer) => installed[peer]);
+  assert.deepEqual(items.map(({ name, installedVersion, status }) => [name, installedVersion, status]), [
+    ['Node.js', '22.11.0', 'incompatible'],
+    ['optional-peer', undefined, 'optional-missing'],
+    ['react', '18.3.1', 'incompatible'],
+    ['react-dom', '19.1.0', 'satisfied'],
+    ['typescript', '5.9.3', 'satisfied'],
+    ['vue', undefined, 'missing'],
+  ]);
+  assert.equal(checkRequirements({ engines: { node: '>=22' } }, '26.0.0', () => undefined)[0].status, 'satisfied');
+  assert.deepEqual(checkRequirements({ peerDependencies: { local: 'workspace:*' } }, '22.0.0', () => '1.0.0')
+    .map(({ status }) => status), ['unknown-range']);
+  assert.deepEqual(checkRequirements({}, '22.0.0', () => undefined), []);
 });

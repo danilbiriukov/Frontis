@@ -1,4 +1,5 @@
 import type { Report } from '@code-pushup/models';
+import type { UpgradeRequirement, UpgradeRequirements } from '../collectors/upgrade-impact.js';
 import { compareIssueSeverity, ISSUE_SEVERITIES, issueSeverity } from '../core/issue-severity.js';
 import { codePushUpPackage, frontisVersion } from '../core/package-info.js';
 import type { PluginNoData } from '../core/plugin-guard.js';
@@ -748,7 +749,53 @@ function renderUpgradeImpact(impact: FrontisResult['upgradeImpact']): string {
     <p><code>${escapeHtml(target.name)}</code>, ${versions}.</p>
     ${content}
     <p class="limit-note">Проверяется наличие именованных экспортов в декларациях типов. Изменения сигнатур и поведения пакета требуют отдельной проверки.</p>
+    ${renderUpgradeRequirements(impact.requirements)}
   </section>`;
+}
+
+const requirementStates: Record<UpgradeRequirement['status'], [label: string, badge: string]> = {
+  satisfied: ['Подходит', 'ok'],
+  incompatible: ['Несовместимо', 'fix'],
+  missing: ['Обязательная не установлена', 'fix'],
+  'optional-missing': ['Необязательная, не установлена', 'no-data'],
+  'unknown-range': ['Диапазон не распознан', 'no-data'],
+};
+
+function renderUpgradeRequirements(requirements: UpgradeRequirements | undefined): string {
+  if (requirements === undefined) {
+    return '';
+  }
+  const heading = `<div class="section-heading upgrade-requirements-heading"><h3 class="section-title">Требования целевой версии</h3>${requirements.status === 'no-data' ? renderStatus('no-data') : ''}</div>`;
+  if (requirements.status === 'no-data') {
+    return `${heading}<p class="callout">${escapeHtml(requirements.reason)}</p>`;
+  }
+  const { items } = requirements;
+  if (items.length === 0) {
+    return `${heading}<p class="empty-state">Целевая версия не задаёт требований к Node.js и peer-зависимостям.</p>`;
+  }
+  const incompatible = items.filter(({ status }) => status === 'incompatible').length;
+  const missing = items.filter(({ status }) => status === 'missing').length;
+  const summary = incompatible + missing === 0
+    ? 'Несовместимых требований нет.'
+    : `Несовместимых требований: ${incompatible}. Не установлено обязательных peer-зависимостей: ${missing}.`;
+  const rows = items.map(({ kind, name, range, installedVersion, status }) => {
+    const [label, badge] = requirementStates[status];
+    return `<tr>
+      <td>${kind === 'node' ? escapeHtml(name) : `<code>${escapeHtml(name)}</code>`}</td>
+      <td><code>${escapeHtml(range)}</code></td>
+      <td>${installedVersion === undefined ? 'Не установлена' : `<code>${escapeHtml(installedVersion)}</code>`}</td>
+      <td><span class="badge badge-${badge}">${label}</span></td>
+    </tr>`;
+  }).join('');
+  return `${heading}
+    <p>${summary}</p>
+    <div class="table-wrapper" role="region" aria-label="Требования целевой версии" tabindex="0">
+      <table class="summary-table">
+        <thead><tr><th scope="col">Требование</th><th scope="col">Нужно</th><th scope="col">Установлено</th><th scope="col">Состояние</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <p class="limit-note">Node.js сверяется с версией, под которой запущен Frontis, peer-зависимости с пакетами, установленными в проекте.</p>`;
 }
 
 function diagnosticIndicators(noData: readonly PluginNoData[]): IResultIndicator[] {

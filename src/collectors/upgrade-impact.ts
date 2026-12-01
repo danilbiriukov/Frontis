@@ -1,7 +1,7 @@
 import { copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, sep } from 'node:path';
-import { parse } from 'semver';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { parse, satisfies, validRange } from 'semver';
 import { ts } from '@ts-morph/bootstrap';
 import { npmInProject } from '../plugins/npm-process.js';
 import { projectSources } from './import-map.js';
@@ -23,7 +23,19 @@ interface NamedImport extends ImportSite {
   mode: ts.ResolutionMode;
 }
 
-export type UpgradeImpact = { target: UpgradeTarget; currentVersion?: string } & (
+export interface UpgradeRequirement {
+  kind: 'node' | 'peer';
+  name: string;
+  range: string;
+  installedVersion?: string;
+  status: 'satisfied' | 'incompatible' | 'missing' | 'optional-missing' | 'unknown-range';
+}
+
+export type UpgradeRequirements =
+  | { status: 'ok'; items: UpgradeRequirement[] }
+  | { status: 'no-data'; reason: string };
+
+export type UpgradeImpact = { target: UpgradeTarget; currentVersion?: string; requirements?: UpgradeRequirements } & (
   | { status: 'no-data'; reason: string }
   | { status: 'ok'; checkedImports: number; skippedImports: number; findings: ImportSite[] }
 );
@@ -50,6 +62,93 @@ export function parseUpgradeTarget(value: string): UpgradeTarget | undefined {
 function readManifest(dir: string): Record<string, unknown> {
   const manifest = ts.readConfigFile(join(dir, 'package.json'), ts.sys.readFile);
   return manifest.error === undefined ? manifest.config ?? {} : {};
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function matches(version: string, range: string): UpgradeRequirement['status'] {
+  if (validRange(range) === null) {
+    return 'unknown-range';
+  }
+  return satisfies(version, range, { includePrerelease: true }) ? 'satisfied' : 'incompatible';
+}
+
+export function checkRequirements(
+  manifest: Record<string, unknown>,
+  nodeVersion: string,
+  installedVersion: (name: string) => string | undefined,
+): UpgradeRequirement[] {
+  const items: UpgradeRequirement[] = [];
+  const engines = manifest.engines;
+  if (isRecord(engines) && typeof engines.node === 'string') {
+    const range = engines.node;
+    items.push({ kind: 'node', name: 'Node.js', range, installedVersion: nodeVersion, status: matches(nodeVersion, range) });
+  }
+  const peers = isRecord(manifest.peerDependencies) ? manifest.peerDependencies : {};
+  const meta = isRecord(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta : {};
+  for (const [name, range] of Object.entries(peers).sort(([a], [b]) => a.localeCompare(b, 'en'))) {
+    if (typeof range !== 'string') {
+      continue;
+    }
+    const version = installedVersion(name);
+    const entry = meta[name];
+    const optional = isRecord(entry) && entry.optional === true;
+    const status = version !== undefined ? matches(version, range) : optional ? 'optional-missing' : 'missing';
+    items.push({ kind: 'peer', name, range, ...(version === undefined ? {} : { installedVersion: version }), status });
+  }
+  return items;
+}
+
+function installedPackageVersion(projectDir: string, name: string): string | undefined {
+  for (let dir = projectDir; ; dir = dirname(dir)) {
+    const manifest = readManifest(join(dir, 'node_modules', name));
+    if (manifest.name === name && typeof manifest.version === 'string') {
+      return manifest.version;
+    }
+    if (dirname(dir) === dir) {
+      return;
+    }
+  }
+}
+
+async function withNpmSandbox<T>(projectDir: string, task: (dir: string, npm: ReturnType<typeof npmInProject>) => Promise<T>) {
+  const temp = await mkdtemp(join(tmpdir(), 'frontis-upgrade-'));
+  try {
+    await writeFile(join(temp, 'package.json'), '{"private":true}\n');
+    await copyFile(join(projectDir, '.npmrc'), join(temp, '.npmrc')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
+    });
+    return await task(temp, npmInProject(temp, temp, AbortSignal.timeout(60_000)));
+  } finally {
+    await rm(temp, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function collectRequirements(projectDir: string, target: UpgradeTarget): Promise<UpgradeRequirements> {
+  const unavailable: UpgradeRequirements = {
+    status: 'no-data',
+    reason: 'Не удалось получить метаданные целевой версии из npm-реестра. Проверьте версию, доступ к реестру и настройки npm.',
+  };
+  const view = await withNpmSandbox(projectDir, (_, npm) => npm(['view', `${target.name}@${target.version}`, '--json']))
+    .catch(() => undefined);
+  if (view?.code !== 0) {
+    return unavailable;
+  }
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(view.stdout);
+  } catch {
+    return unavailable;
+  }
+  if (!isRecord(manifest) || manifest.name !== target.name || manifest.version !== target.version) {
+    return unavailable;
+  }
+  const items = checkRequirements(manifest, process.versions.node, (name) => installedPackageVersion(projectDir, name));
+  return { status: 'ok', items };
 }
 
 function isDirectDependency(manifest: Record<string, unknown>, name: string): boolean {
@@ -212,28 +311,28 @@ export async function collectUpgradeImpact(projectDir: string, target: UpgradeTa
   if (current.name !== target.name) {
     return noData('Установленный пакет имеет другое имя. npm-псевдонимы не поддерживаются.', currentVersion);
   }
+  const requirements = await collectRequirements(projectDir, target);
+  return { ...await collectImportImpact(projectDir, target, currentVersion), requirements };
+}
+
+async function collectImportImpact(projectDir: string, target: UpgradeTarget, currentVersion: string): Promise<UpgradeImpact> {
+  const noData = (reason: string): UpgradeImpact => ({ target, currentVersion, status: 'no-data', reason });
+  const packageSpec = `${target.name}@${target.version}`;
+  const installed = join(projectDir, 'node_modules', target.name);
   const options = projectCompilerOptions(projectDir);
   if (options === undefined) {
-    return noData('Не удалось прочитать настройки TypeScript из tsconfig.json.', currentVersion);
+    return noData('Не удалось прочитать настройки TypeScript из tsconfig.json.');
   }
   const scan = await scanImports(projectDir, target.name, options);
   if (scan.scannedFiles === 0) {
-    return noData('В проекте нет доступных исходных файлов TypeScript.', currentVersion);
+    return noData('В проекте нет доступных исходных файлов TypeScript.');
   }
   let { skippedImports } = scan;
   if (scan.imports.length === 0) {
     return { target, currentVersion, status: 'ok', checkedImports: 0, skippedImports, findings: [] };
   }
 
-  const temp = await mkdtemp(join(tmpdir(), 'frontis-upgrade-'));
-  try {
-    await writeFile(join(temp, 'package.json'), '{"private":true}\n');
-    await copyFile(join(projectDir, '.npmrc'), join(temp, '.npmrc')).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') {
-        throw error;
-      }
-    });
-    const npm = npmInProject(temp, temp, AbortSignal.timeout(60_000));
+  return withNpmSandbox(projectDir, async (temp, npm) => {
     const installation = await npm([
       'install', '--ignore-scripts', '--no-bin-links', '--no-package-lock', '--no-audit', '--no-fund',
       '--no-global', '--no-workspaces', '--legacy-peer-deps', '--fetch-retries=0', '--fetch-timeout=15000',
@@ -241,7 +340,7 @@ export async function collectUpgradeImpact(projectDir: string, target: UpgradeTa
     ]).catch(() => undefined);
     const candidate = join(temp, 'node_modules', target.name);
     if (installation?.code !== 0 || readManifest(candidate).version !== target.version) {
-      return noData('Не удалось получить целевую версию пакета. Проверьте версию, доступ к реестру и настройки npm.', currentVersion);
+      return noData('Не удалось получить целевую версию пакета. Проверьте версию, доступ к реестру и настройки npm.');
     }
     const currentExports = packageExports(await realpath(installed), projectDir, options);
     const targetExports = packageExports(await realpath(candidate), temp, { ...options, paths: undefined, baseUrl: undefined });
@@ -261,10 +360,8 @@ export async function collectUpgradeImpact(projectDir: string, target: UpgradeTa
       }
     }
     if (checkedImports === 0) {
-      return noData('Не удалось подтвердить именованные импорты по декларациям типов обеих версий.', currentVersion);
+      return noData('Не удалось подтвердить именованные импорты по декларациям типов обеих версий.');
     }
     return { target, currentVersion, status: 'ok', checkedImports, skippedImports, findings };
-  } finally {
-    await rm(temp, { recursive: true, force: true, maxRetries: 3 });
-  }
+  });
 }

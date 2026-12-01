@@ -51,6 +51,8 @@ h1 { font-size: clamp(25px, 5vw, 32px); line-height: 1.16; font-weight: 680; }
 .availability-item-title { margin: 0 0 4px; font-size: 14px; font-weight: 650; }
 .section-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 16px; }
 .section-title { font-size: 18px; line-height: 1.25; font-weight: 650; }
+.upgrade-requirements-heading { margin: 22px 0 10px; }
+.upgrade-requirements-heading .section-title { font-size: 15px; }
 .empty-state { color: var(--secondary); font-size: 13px; }
 
 .overview-grid { display: grid; grid-template-columns: minmax(190px, 1fr) minmax(0, 3.2fr); gap: 30px; }
