@@ -3,7 +3,7 @@ import { compareIssueSeverity, ISSUE_SEVERITIES, issueSeverity } from '../core/i
 import { codePushUpPackage, frontisVersion } from '../core/package-info.js';
 import type { PluginNoData } from '../core/plugin-guard.js';
 import { formatLineCoverage } from '../core/rules.js';
-import type { FrontisResult, IResultCheck, IResultIndicator, IResultIssue } from '../core/types/result.js';
+import type { FrontisResult, IResultCheck, IResultIndicator, IResultIssue, IResultLintScope } from '../core/types/result.js';
 import { escapeHtml } from './escape.js';
 import {
   CHECK_TITLES,
@@ -348,6 +348,26 @@ function renderRules(rules: { rule: string; count: number }[]): string {
   </details>`;
 }
 
+function renderLintScope(scope: IResultLintScope | undefined): string {
+  if (scope === undefined) {
+    return '';
+  }
+  const patterns = scope.patterns.map((pattern) => `<code>${escapeHtml(pattern)}</code>`).join(', ');
+  const skipped = scope.skippedFiles ?? [];
+  const files = skipped.length === 0 ? '' : `<details>
+      <summary>Пропущенные файлы (${skipped.length})</summary>
+      <ul class="lint-scope-files">${skipped.map((file) => `<li><code>${escapeHtml(file)}</code></li>`).join('')}</ul>
+    </details>`;
+  const body = scope.reason === undefined
+    ? renderMetrics([['Ожидаемых файлов', scope.expectedFiles], ['Проверено ESLint', scope.checkedFiles], ['Пропущено', skipped.length]]) + files
+    : `<p class="lint-scope-note">${escapeHtml(scope.reason)}</p>`;
+  return `<div class="largest-files lint-scope">
+    <h4 class="largest-files-title">Ожидаемая область ESLint</h4>
+    <p class="lint-scope-note">Шаблоны: ${patterns}</p>
+    ${body}
+  </div>`;
+}
+
 const checkSources: Record<IResultCheck['id'], string> = {
   outdated: 'npm outdated', audit: 'npm audit', knip: 'knip', lint: 'ESLint', prettier: 'Prettier',
   coverage: 'LCOV', tests: 'Jest / Vitest', 'node-version': '.nvmrc / .node-version / engines.node, nodejs.org', 'build-size': 'Каталог сборки',
@@ -438,11 +458,13 @@ function indicatorMetrics(indicator: IResultIndicator): {
     }
     case 'codeQuality': {
       const prettier = check('prettier')?.facts;
+      const scope = check('lint')?.details?.lintScope;
       return {
         value: sumKnown(n('errors'), n('warnings')),
         tiles: [['Ошибок', n('errors')], ['Предупреждений', n('warnings')]],
         rows: [
           ['Проверено файлов ESLint', n('checkedFiles')], ['Ошибок разбора ESLint', n('parseErrors')],
+          ['Пропущено ESLint в ожидаемой области', scope?.skippedFiles?.length],
           ['Проверено файлов Prettier', asNumber(prettier?.checkedFiles)],
           ['Файлов не по формату', asNumber(prettier?.unformatted)],
           ['Ошибок разбора Prettier', asNumber(prettier?.parseErrors)],
@@ -558,6 +580,7 @@ function renderFindingsSection(indicator: IResultIndicator, check: IResultCheck)
   const entries = [...(check.details?.issues ?? []), ...coverageDeviations(check, indicator)];
   const issues = renderIssues(entries, sectionId, isDependencyCheck ? 'package' : 'file');
   const rules = renderRules(check.details?.rules ?? []);
+  const scope = id === 'lint' ? renderLintScope(check.details?.lintScope) : '';
   const empty = check.status === 'no-data' || check.status === 'disabled' ? 'Данные о находках недоступны.' : 'Находок нет.';
   return `<section class="section" id="${sectionId}" aria-labelledby="${sectionId}-title">
     <header class="findings-heading">
@@ -569,6 +592,7 @@ function renderFindingsSection(indicator: IResultIndicator, check: IResultCheck)
       ${issues}
       ${issues === '' && problem === '' ? `<p class="empty-state">${empty}</p>` : ''}
       ${rules}
+      ${scope}
     </div>
   </section>`;
 }

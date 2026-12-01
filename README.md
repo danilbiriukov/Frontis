@@ -44,6 +44,7 @@ export default {
   testCommand: 'npm run test:coverage',
   modules: {
     prettier: { enabled: false },
+    lint: { expectedFiles: 'src/**/*.ts' },
     coverage: { timeoutMs: 180_000 },
   },
   thresholds: {
@@ -52,6 +53,8 @@ export default {
   },
 };
 ```
+
+`modules.lint.expectedFiles` задаёт файлы, которые ESLint должен проверить. Отчёт покажет файлы из этой области, пропущенные ESLint. [Проверки качества кода](docs/code-quality.md#ожидаемая-область-проверки)
 
 Укажите `testCommand`, если в проекте есть команда, которая пишет LCOV. Frontis запускает её только при отсутствии пригодного готового отчёта. Для итогов тестов можно дополнительно записать JSON Jest или Vitest. [Настройки и примеры команд](docs/coverage.md)
 

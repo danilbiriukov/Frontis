@@ -23,10 +23,19 @@ export interface IResultIssue extends Issue {
   targetVersion?: string;
 }
 
+export interface IResultLintScope {
+  patterns: string[];
+  expectedFiles?: number;
+  checkedFiles?: number;
+  skippedFiles?: string[];
+  reason?: string;
+}
+
 export interface IResultDetails {
   issues?: IResultIssue[];
   largestFiles?: { file: string; bytes: number }[];
   rules?: { rule: string; count: number }[];
+  lintScope?: IResultLintScope;
 }
 
 export interface IResultCheck extends Partial<PluginProblem> {

@@ -206,6 +206,10 @@ summary { cursor: pointer; overflow-wrap: anywhere; color: var(--link); min-heig
 .largest-files-title { margin: 0 0 7px; font-size: 13px; font-weight: 650; }
 .largest-files .metric-rows dt { min-width: 0; font-family: var(--mono); font-size: 12px; }
 .largest-files .metric-rows dd { flex: none; white-space: nowrap; }
+.lint-scope { display: grid; gap: 7px; }
+.lint-scope .largest-files-title { margin: 0; }
+.lint-scope-note { margin: 0; color: var(--body); font-size: 13px; overflow-wrap: anywhere; }
+.lint-scope-files { margin: 7px 0 0; padding-inline-start: 18px; font-size: 12px; overflow-wrap: anywhere; }
 .limit-note { color: var(--secondary); font-size: 12px; margin-top: 7px; }
 .report-footer { margin-top: 30px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 7px 16px; color: var(--secondary); font-size: 13px; }
 .report-footer strong { color: var(--body); font-size: 20px; letter-spacing: -.035em; margin-inline-end: 8px; }
