@@ -2,7 +2,12 @@ import type { AuditReport, Report } from '@code-pushup/models';
 import semver from 'semver';
 import { createImportMapCollector, type OutdatedPackage } from '../collectors/import-map.js';
 import { LCOV_DATE_AUDIT } from '../plugins/coverage-contract.js';
-import { ESLINT_CHECKED_FILES, ESLINT_PARSE_ERRORS } from '../plugins/eslint-evidence.js';
+import {
+  ESLINT_CHECKED_FILES,
+  ESLINT_EXPECTED_FILES,
+  ESLINT_PARSE_ERRORS,
+  ESLINT_SKIPPED_FILES,
+} from '../plugins/eslint-evidence.js';
 import { OUTDATED_EVIDENCE_AUDIT } from '../plugins/js-packages-contract.js';
 import type { ModuleName, ResolvedModuleConfig, Thresholds } from './config.js';
 import type { Finding } from './importance.js';
@@ -28,6 +33,7 @@ import type {
   IResultContext,
   IResultIndicator,
   IResultIssue,
+  IResultLintScope,
   TCheckId,
   TImportMapResult,
   TIndicatorId,
@@ -326,13 +332,30 @@ export async function createResultImportMap(
   }
 }
 
-function eslint(report: Report): ICheckEvidence {
+function lintScope(audits: AuditReport[], patterns: string[]): IResultLintScope {
+  const expectedFiles = count(audits, ESLINT_EXPECTED_FILES);
+  const skipped = findAudit(audits, ESLINT_SKIPPED_FILES);
+  const skippedFiles = (skipped?.details?.table?.rows ?? []).flatMap((row) =>
+    !Array.isArray(row) && typeof row.file === 'string' ? [row.file] : []
+  );
+  if (expectedFiles === undefined || skipped?.value !== skippedFiles.length || skippedFiles.length > expectedFiles) {
+    return {
+      patterns,
+      reason: 'Сведения о файлах, обработанных ESLint, недоступны, поэтому пропуски в ожидаемой области неизвестны.',
+    };
+  }
+  return { patterns, expectedFiles, checkedFiles: expectedFiles - skippedFiles.length, skippedFiles };
+}
+
+const eslintScopeSlugs = new Set([ESLINT_CHECKED_FILES, ESLINT_EXPECTED_FILES, ESLINT_SKIPPED_FILES]);
+
+function eslint(report: Report, expectedFiles?: string[]): ICheckEvidence {
   const plugin = 'eslint';
   const audits = selectAudits(report, plugin);
   const coverageAudit = findAudit(audits, ESLINT_CHECKED_FILES);
   const checkedFiles = count(audits, ESLINT_CHECKED_FILES);
   const parseErrors = count(audits, ESLINT_PARSE_ERRORS);
-  const findingAudits = audits.filter(({ slug }) => slug !== ESLINT_CHECKED_FILES);
+  const findingAudits = audits.filter(({ slug }) => !eslintScopeSlugs.has(slug));
   const parseRef = `${plugin}/${ESLINT_PARSE_ERRORS}`;
   const items = issues(plugin, findingAudits).sort((a, b) =>
     Number(b.audit === parseRef) - Number(a.audit === parseRef)
@@ -375,7 +398,7 @@ function eslint(report: Report): ICheckEvidence {
       ...(checkedFiles || findings.length > 0 ? { errors, warnings } : {}),
     },
     findings,
-    details: { issues: items, rules },
+    details: { issues: items, rules, ...(expectedFiles === undefined ? {} : { lintScope: lintScope(audits, expectedFiles) }) },
     problem,
   };
 }
@@ -563,11 +586,13 @@ function createCheck(id: TCheckId, evidence: ICheckEvidence, context: IResultCon
   const entries = evidence.details?.issues ?? issues(evidence.plugin, evidence.audits);
   const largestFiles = evidence.details?.largestFiles ?? [];
   const rules = evidence.details?.rules ?? [];
-  if (entries.length > 0 || largestFiles.length > 0 || rules.length > 0) {
+  const lintScope = evidence.details?.lintScope;
+  if (entries.length > 0 || largestFiles.length > 0 || rules.length > 0 || lintScope !== undefined) {
     check.details = {
       ...(entries.length > 0 ? { issues: [...entries].sort(compareIssueSeverity).slice(0, 10) } : {}),
       ...(largestFiles.length > 0 ? { largestFiles } : {}),
       ...(rules.length > 0 ? { rules } : {}),
+      ...(lintScope === undefined ? {} : { lintScope }),
     };
   }
   return { check, findings: evidence.findings };
@@ -597,7 +622,7 @@ export function createResult(report: Report, context: IResultContext): FrontisRe
   addIndicator('outdated', [['outdated', npmOutdated(report)]]);
   addIndicator('audit', [['audit', npmAudit(report)]]);
   addIndicator('unusedCode', [['knip', knip(report)]]);
-  addIndicator('codeQuality', [['lint', eslint(report)], ['prettier', prettier(report)]]);
+  addIndicator('codeQuality', [['lint', eslint(report, context.modules.lint.expectedFiles)], ['prettier', prettier(report)]]);
   addIndicator('coverage', [['coverage', coverage(report, context.thresholds.coverage)], ['tests', tests(report)]]);
   if (context.modules['node-version'].enabled) {
     addIndicator('nodeVersion', [['node-version', nodeVersion(report)]]);
@@ -615,6 +640,7 @@ export function createResult(report: Report, context: IResultContext): FrontisRe
     durationMs: report.duration,
     score: projectScore(indicators.map(({ status }) => status)),
     ...(context.importMap === undefined ? {} : { importMap: context.importMap }),
+    ...(context.upgradeImpact === undefined ? {} : { upgradeImpact: context.upgradeImpact }),
     indicators,
     recommendations: buildRecommendations(findings).flatMap(({ module, importance, current, target, description }) => (
       module === 'project-info' ? [] : [{ importance, indicator: indicatorByModule[module], now: current, target, text: description }]

@@ -143,6 +143,17 @@ test('неверные значения внутри модуля — ошибк
   );
 });
 
+test('modules.lint.expectedFiles принимает шаблон или массив шаблонов', () => {
+  assert.deepEqual(check({ modules: { lint: { expectedFiles: 'src/**/*.ts' } } }).modules.lint,
+    { enabled: true, timeoutMs: 120000, expectedFiles: ['src/**/*.ts'] });
+  assert.deepEqual(check({ modules: { lint: { expectedFiles: ['src/**/*.ts', 'lib/*.js'] } } }).modules.lint.expectedFiles,
+    ['src/**/*.ts', 'lib/*.js']);
+  for (const expectedFiles of ['', [], [1], resolve(configDir, 'src')]) {
+    assert.throws(() => check({ modules: { lint: { expectedFiles } } }), configError(/modules\.lint\.expectedFiles: /));
+  }
+  assert.throws(() => check({ modules: { knip: { expectedFiles: 'src' } } }), configError(/modules\.knip\.expectedFiles: неизвестное поле/));
+});
+
 test('несколько ошибок — все в одном сообщении', () => {
   assert.throws(
     () => check({ buildDirr: 'out', open: 1, timeoutMs: 1, thresholds: { coverage: { target: 200 } }, modules: { foo: {} } }),

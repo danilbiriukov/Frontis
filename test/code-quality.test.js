@@ -13,12 +13,12 @@ const disabled = { enabled: false };
 const isolated = { knip: disabled, 'node-version': disabled, 'build-size': disabled };
 const ignoreConfigFiles = "{ ignores: ['**/eslint.config.*', '**/frontis.config.*', '**/.frontis/**'] }";
 
-async function project(t, files, { prettier = false } = {}) {
+async function project(t, files, { prettier = false, lint } = {}) {
   const cache = join(root, '.cache');
   await mkdir(cache, { recursive: true });
   const dir = await mkdtemp(join(cache, 'frontis-quality-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const modules = prettier ? isolated : { ...isolated, prettier: disabled };
+  const modules = { ...(prettier ? isolated : { ...isolated, prettier: disabled }), ...(lint ? { lint } : {}) };
   const fixture = {
     'package.json': '{ "name": "quality", "type": "module" }\n',
     'frontis.config.mjs': `export default ${JSON.stringify({ modules })};\n`,
@@ -212,4 +212,60 @@ test('Prettier сохраняет находки, если конфигурац�
   assert.equal(indicator.incomplete, true);
   assert.equal(lint.code, 'no-eslint-config');
   assert(prettier.facts.unformatted > 0);
+});
+
+test('ожидаемая область ESLint полностью проверена', async (t) => {
+  const dir = await project(t, {
+    'eslint.config.mjs': `export default [${ignoreConfigFiles}];\n`,
+    'src/a.js': 'export const a = 1;\n',
+    'src/nested/b.js': 'export const b = 1;\n',
+    'scripts/tool.js': 'export const tool = 1;\n',
+  }, { lint: { expectedFiles: 'src/**/*.js' } });
+  const runResult = run(dir);
+  assert.equal(runResult.status, 0, runResult.stderr);
+  const { lint } = codeQuality(await runResult.json('result.json'));
+  assert.equal(lint.status, 'ok');
+  assert.deepEqual(lint.facts, { checkedFiles: 3, parseErrors: 0, errors: 0, warnings: 0 });
+  assert.deepEqual(lint.details.lintScope, { patterns: ['src/**/*.js'], expectedFiles: 2, checkedFiles: 2, skippedFiles: [] });
+});
+
+test('ожидаемая область ESLint показывает папку, пропущенную из-за игнорирования', async (t) => {
+  const dir = await project(t, {
+    'eslint.config.mjs': `export default [${ignoreConfigFiles}, { ignores: ['src/checkout/**'] }];\n`,
+    'src/index.js': 'export const value = 1;\n',
+    'src/checkout/cart.js': 'export const cart = 1;\n',
+    'src/checkout/pay/card.js': 'export const card = 1;\n',
+    'src/notes.md': '# notes\n',
+  }, { lint: { expectedFiles: ['src/**/*.js'] } });
+  const runResult = run(dir);
+  assert.equal(runResult.status, 0, runResult.stderr);
+  const { lint } = codeQuality(await runResult.json('result.json'));
+  assert.equal(lint.status, 'ok');
+  assert.deepEqual(lint.details.lintScope, {
+    patterns: ['src/**/*.js'],
+    expectedFiles: 3,
+    checkedFiles: 1,
+    skippedFiles: ['src/checkout/cart.js', 'src/checkout/pay/card.js'],
+  });
+  const html = await readFile(join(dir, '.frontis', 'report.html'), 'utf8');
+  assert.match(html, /Ожидаемая область ESLint/);
+  assert.match(html, /<code>src\/checkout\/pay\/card\.js<\/code>/);
+});
+
+test('при сбое ESLint ожидаемая область отмечена как недоступная', async (t) => {
+  const dir = await project(t, {
+    'eslint.config.mjs': "throw new Error('broken eslint config');\n",
+    '.prettierrc': '{}\n',
+    'src/index.js': 'export const value = 1;\n',
+  }, { prettier: true, lint: { expectedFiles: 'src/**/*.js' } });
+  const runResult = run(dir);
+  assert.equal(runResult.status, 0, runResult.stderr);
+  const { lint } = codeQuality(await runResult.json('result.json'));
+  assert.equal(lint.status, 'no-data');
+  assert.equal(lint.code, 'eslint-failed');
+  assert.deepEqual(lint.details.lintScope.patterns, ['src/**/*.js']);
+  assert.equal(lint.details.lintScope.expectedFiles, undefined);
+  assert.match(lint.details.lintScope.reason, /недоступны/);
+  const html = await readFile(join(dir, '.frontis', 'report.html'), 'utf8');
+  assert.match(html, /пропуски в ожидаемой области неизвестны/);
 });

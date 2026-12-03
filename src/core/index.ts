@@ -1,5 +1,6 @@
 import { relative } from 'node:path';
 import { readProjectGit } from '../collectors/project-info.js';
+import type { UpgradeImpact, UpgradeTarget } from '../collectors/upgrade-impact.js';
 import { loadEngineConfig } from './engine-config.js';
 import { ConfigError } from './errors.js';
 import { frontisVersion } from './package-info.js';
@@ -26,6 +27,17 @@ export interface RunOptions {
   cwd: string;
   open?: boolean;
   failOn?: 'plan' | 'fix';
+  upgrade?: UpgradeTarget;
+}
+
+async function analyzeUpgrade(projectDir: string, target: UpgradeTarget): Promise<UpgradeImpact> {
+  console.log(`Анализ обновления: ${target.name}@${target.version}`);
+  try {
+    const { collectUpgradeImpact } = await import('../collectors/upgrade-impact.js');
+    return await collectUpgradeImpact(projectDir, target);
+  } catch {
+    return { target, status: 'no-data', reason: 'Не удалось завершить анализ обновления.' };
+  }
 }
 
 export async function run(options: RunOptions): Promise<number> {
@@ -40,6 +52,7 @@ export async function run(options: RunOptions): Promise<number> {
       const git = projectInfo === undefined ? await readProjectGit({ projectDir }) : projectInfo.git;
       const progress = createRunProgress();
       const { reports, noData } = await runPlannedPlugins(plan, progress.update);
+      const upgradeImpact = options.upgrade === undefined ? undefined : await analyzeUpgrade(projectDir, options.upgrade);
       const buildDir = relative(projectDir, plan.config.buildDir) || '.';
       const report = createReport({
         plugins: reports,
@@ -51,6 +64,7 @@ export async function run(options: RunOptions): Promise<number> {
         progress.summary(0);
         const html = generateHtmlReport({
           noData,
+          upgradeImpact,
           runAt,
           durationMs: Math.round(performance.now() - start),
           durations: progress.durations,
@@ -78,6 +92,7 @@ export async function run(options: RunOptions): Promise<number> {
         thresholds,
         noData,
         importMap: await createResultImportMap(report, projectDir, modules.outdated),
+        upgradeImpact,
       });
       await writeResultArtifacts(plan.outputDir, report, result);
       const html = generateHtmlReport({ result, durations: progress.durations, buildDir });

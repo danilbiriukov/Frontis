@@ -40,6 +40,7 @@ export async function createEngineConfig(
   adapters: TEngineAdapters = {},
 ): Promise<IEngineConfig> {
   const { projectDir, buildDir, testCommand, thresholds } = config;
+  const { expectedFiles } = config.modules.lint;
   const [projectInfo, eslintrc, lcovFile, buildStats] = await Promise.all([
     collectProjectInfo({ projectDir }),
     findProjectFile(projectDir, ESLINT_CONFIGS),
@@ -53,7 +54,7 @@ export async function createEngineConfig(
     outdated: { packageManager },
     audit: { packageManager },
     knip: undefined,
-    lint: { eslintrc },
+    lint: { eslintrc, ...(expectedFiles === undefined ? {} : { expectedFiles }) },
     prettier: undefined,
     coverage: {
       reports: [lcovFile ?? join(projectDir, LCOV_FILES[0])],
@@ -101,14 +102,14 @@ export async function createEngineConfig(
   const plugins: GuardedPlugin[] = [];
   const noData: PluginNoData[] = [];
   for (const name of MODULE_NAMES) {
-    const settings = config.modules[name];
+    const { enabled, timeoutMs } = config.modules[name];
     const adapter = adapters[name];
-    const problem = settings.enabled ? problems[name] : disabled;
+    const problem = enabled ? problems[name] : disabled;
     if (problem !== undefined || adapter === undefined) {
       const { code, reason, action } = problem ?? adapterUnavailable;
       noData.push({ plugin: name, code, reason, action });
     } else {
-      plugins.push({ ...settings, slug: name, module: adapter, options: options[name] });
+      plugins.push({ enabled, timeoutMs, slug: name, module: adapter, options: options[name] });
     }
   }
 
