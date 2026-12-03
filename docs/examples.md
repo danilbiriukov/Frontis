@@ -1,6 +1,6 @@
 # Примеры
 
-Оба примера выполняются в отдельных пустых папках. Опубликованная версия `0.0.3` этих возможностей не содержит, поэтому сначала соберите архив командой `npm run pack:release` в репозитории Frontis. В командах ниже замените `путь к frontis-0.0.3.tgz` на путь к нему.
+Оба примера выполняются в отдельных пустых папках и требуют Frontis 0.1.0 или новее. До выпуска соберите архив командой `npm run pack:release` в репозитории Frontis и в командах ниже замените `frontis` на путь к архиву.
 
 ## Обновление зависимости
 
@@ -19,7 +19,7 @@
 ```sh
 npm install --save-exact @tanstack/react-query@4.36.1 react@17.0.2 react-dom@17.0.2
 npm install -D --save-exact typescript@5.9.3 @types/react@17.0.83
-npm install -D "путь к frontis-0.0.3.tgz"
+npm install -D frontis
 ```
 
 Создайте `tsconfig.json`:
@@ -144,7 +144,7 @@ npx frontis run --upgrade "@tanstack/react-query@5.90.2"
 
 ```sh
 npm install -D --save-exact eslint@9.39.5
-npm install -D "путь к frontis-0.0.3.tgz"
+npm install -D frontis
 ```
 
 Создайте `src/price.js`:
