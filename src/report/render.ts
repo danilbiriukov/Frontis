@@ -1,9 +1,10 @@
 import type { Report } from '@code-pushup/models';
+import type { UpgradeRequirement, UpgradeRequirements } from '../collectors/upgrade-impact.js';
 import { compareIssueSeverity, ISSUE_SEVERITIES, issueSeverity } from '../core/issue-severity.js';
 import { codePushUpPackage, frontisVersion } from '../core/package-info.js';
 import type { PluginNoData } from '../core/plugin-guard.js';
 import { formatLineCoverage } from '../core/rules.js';
-import type { FrontisResult, IResultCheck, IResultIndicator, IResultIssue } from '../core/types/result.js';
+import type { FrontisResult, IResultCheck, IResultIndicator, IResultIssue, IResultLintScope } from '../core/types/result.js';
 import { escapeHtml } from './escape.js';
 import {
   CHECK_TITLES,
@@ -19,6 +20,7 @@ export interface GenerateReportOptions {
   result?: FrontisResult;
   report?: Report;
   noData?: readonly PluginNoData[];
+  upgradeImpact?: FrontisResult['upgradeImpact'];
   runAt?: string;
   durationMs?: number;
   durations?: ReadonlyMap<string, number>;
@@ -347,6 +349,26 @@ function renderRules(rules: { rule: string; count: number }[]): string {
   </details>`;
 }
 
+function renderLintScope(scope: IResultLintScope | undefined): string {
+  if (scope === undefined) {
+    return '';
+  }
+  const patterns = scope.patterns.map((pattern) => `<code>${escapeHtml(pattern)}</code>`).join(', ');
+  const skipped = scope.skippedFiles ?? [];
+  const files = skipped.length === 0 ? '' : `<details>
+      <summary>Пропущенные файлы (${skipped.length})</summary>
+      <ul class="lint-scope-files">${skipped.map((file) => `<li><code>${escapeHtml(file)}</code></li>`).join('')}</ul>
+    </details>`;
+  const body = scope.reason === undefined
+    ? renderMetrics([['Ожидаемых файлов', scope.expectedFiles], ['Проверено ESLint', scope.checkedFiles], ['Пропущено', skipped.length]]) + files
+    : `<p class="lint-scope-note">${escapeHtml(scope.reason)}</p>`;
+  return `<div class="largest-files lint-scope">
+    <h4 class="largest-files-title">Ожидаемая область ESLint</h4>
+    <p class="lint-scope-note">Шаблоны: ${patterns}</p>
+    ${body}
+  </div>`;
+}
+
 const checkSources: Record<IResultCheck['id'], string> = {
   outdated: 'npm outdated', audit: 'npm audit', knip: 'knip', lint: 'ESLint', prettier: 'Prettier',
   coverage: 'LCOV', tests: 'Jest / Vitest', 'node-version': '.nvmrc / .node-version / engines.node, nodejs.org', 'build-size': 'Каталог сборки',
@@ -437,11 +459,13 @@ function indicatorMetrics(indicator: IResultIndicator): {
     }
     case 'codeQuality': {
       const prettier = check('prettier')?.facts;
+      const scope = check('lint')?.details?.lintScope;
       return {
         value: sumKnown(n('errors'), n('warnings')),
         tiles: [['Ошибок', n('errors')], ['Предупреждений', n('warnings')]],
         rows: [
           ['Проверено файлов ESLint', n('checkedFiles')], ['Ошибок разбора ESLint', n('parseErrors')],
+          ['Пропущено ESLint в ожидаемой области', scope?.skippedFiles?.length],
           ['Проверено файлов Prettier', asNumber(prettier?.checkedFiles)],
           ['Файлов не по формату', asNumber(prettier?.unformatted)],
           ['Ошибок разбора Prettier', asNumber(prettier?.parseErrors)],
@@ -557,6 +581,7 @@ function renderFindingsSection(indicator: IResultIndicator, check: IResultCheck)
   const entries = [...(check.details?.issues ?? []), ...coverageDeviations(check, indicator)];
   const issues = renderIssues(entries, sectionId, isDependencyCheck ? 'package' : 'file');
   const rules = renderRules(check.details?.rules ?? []);
+  const scope = id === 'lint' ? renderLintScope(check.details?.lintScope) : '';
   const empty = check.status === 'no-data' || check.status === 'disabled' ? 'Данные о находках недоступны.' : 'Находок нет.';
   return `<section class="section" id="${sectionId}" aria-labelledby="${sectionId}-title">
     <header class="findings-heading">
@@ -568,6 +593,7 @@ function renderFindingsSection(indicator: IResultIndicator, check: IResultCheck)
       ${issues}
       ${issues === '' && problem === '' ? `<p class="empty-state">${empty}</p>` : ''}
       ${rules}
+      ${scope}
     </div>
   </section>`;
 }
@@ -687,6 +713,91 @@ function renderImportMap(map: FrontisResult['importMap']): string {
   </section>`;
 }
 
+function renderUpgradeImpact(impact: FrontisResult['upgradeImpact']): string {
+  if (impact === undefined) {
+    return '';
+  }
+  const { target, currentVersion } = impact;
+  const versions = currentVersion === undefined
+    ? `целевая версия <code>${escapeHtml(target.version)}</code>`
+    : `с <code>${escapeHtml(currentVersion)}</code> до <code>${escapeHtml(target.version)}</code>`;
+  let content: string;
+  if (impact.status === 'no-data') {
+    content = `<p class="callout">${escapeHtml(impact.reason)}</p>`;
+  } else {
+    const { findings, checkedImports, skippedImports } = impact;
+    const rows = findings.map(({ file, line, specifier, exportedName }) => `<tr>
+      <td><code>${escapeHtml(exportedName)}</code></td>
+      <td><code>${escapeHtml(specifier)}</code></td>
+      <td><code>${escapeHtml(file)}:${escapeHtml(line)}</code></td>
+    </tr>`).join('');
+    const details = rows === ''
+      ? `<p class="empty-state">${checkedImports === 0 ? 'Именованные импорты для проверки не найдены.' : 'Среди проверенных импортов исчезнувших экспортов нет.'}</p>`
+      : `<div class="table-wrapper" role="region" aria-label="Импорты исчезнувших экспортов" tabindex="0">
+        <table class="summary-table">
+          <thead><tr><th scope="col">Исчезнувший экспорт</th><th scope="col">Импорт из</th><th scope="col">Файл и строка</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+    content = `<p>Проверено импортов: ${checkedImports}. Пропущено: ${skippedImports}.</p>${details}`;
+  }
+  return `<section class="section" id="upgrade-impact" aria-labelledby="upgrade-impact-title">
+    <div class="section-heading">
+      <h2 class="section-title" id="upgrade-impact-title">Влияние обновления зависимости</h2>
+      ${impact.status === 'no-data' ? renderStatus('no-data') : ''}
+    </div>
+    <p><code>${escapeHtml(target.name)}</code>, ${versions}.</p>
+    ${content}
+    <p class="limit-note">Проверяется наличие именованных экспортов в декларациях типов. Изменения сигнатур и поведения пакета требуют отдельной проверки.</p>
+    ${renderUpgradeRequirements(impact.requirements)}
+  </section>`;
+}
+
+const requirementStates: Record<UpgradeRequirement['status'], [label: string, badge: string]> = {
+  satisfied: ['Подходит', 'ok'],
+  incompatible: ['Несовместимо', 'fix'],
+  missing: ['Обязательная не установлена', 'fix'],
+  'optional-missing': ['Необязательная, не установлена', 'no-data'],
+  'unknown-range': ['Диапазон не распознан', 'no-data'],
+};
+
+function renderUpgradeRequirements(requirements: UpgradeRequirements | undefined): string {
+  if (requirements === undefined) {
+    return '';
+  }
+  const heading = `<div class="section-heading upgrade-requirements-heading"><h3 class="section-title">Требования целевой версии</h3>${requirements.status === 'no-data' ? renderStatus('no-data') : ''}</div>`;
+  if (requirements.status === 'no-data') {
+    return `${heading}<p class="callout">${escapeHtml(requirements.reason)}</p>`;
+  }
+  const { items } = requirements;
+  if (items.length === 0) {
+    return `${heading}<p class="empty-state">Целевая версия не задаёт требований к Node.js и peer-зависимостям.</p>`;
+  }
+  const incompatible = items.filter(({ status }) => status === 'incompatible').length;
+  const missing = items.filter(({ status }) => status === 'missing').length;
+  const summary = incompatible + missing === 0
+    ? 'Несовместимых требований нет.'
+    : `Несовместимых требований: ${incompatible}. Не установлено обязательных peer-зависимостей: ${missing}.`;
+  const rows = items.map(({ kind, name, range, installedVersion, status }) => {
+    const [label, badge] = requirementStates[status];
+    return `<tr>
+      <td>${kind === 'node' ? escapeHtml(name) : `<code>${escapeHtml(name)}</code>`}</td>
+      <td><code>${escapeHtml(range)}</code></td>
+      <td>${installedVersion === undefined ? 'Не установлена' : `<code>${escapeHtml(installedVersion)}</code>`}</td>
+      <td><span class="badge badge-${badge}">${label}</span></td>
+    </tr>`;
+  }).join('');
+  return `${heading}
+    <p>${summary}</p>
+    <div class="table-wrapper" role="region" aria-label="Требования целевой версии" tabindex="0">
+      <table class="summary-table">
+        <thead><tr><th scope="col">Требование</th><th scope="col">Нужно</th><th scope="col">Установлено</th><th scope="col">Состояние</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <p class="limit-note">Node.js сверяется с версией, под которой запущен Frontis, peer-зависимости с пакетами, установленными в проекте.</p>`;
+}
+
 function diagnosticIndicators(noData: readonly PluginNoData[]): IResultIndicator[] {
   return (Object.entries(indicatorChecks) as [IResultIndicator['id'], readonly IResultCheck['id'][]][]).flatMap(([id, ids]) => {
     const checks = ids.flatMap((checkId): IResultCheck[] => {
@@ -761,6 +872,7 @@ export function generateHtmlReport(options: GenerateReportOptions): string {
       ${result ? renderRecommendations(result) : renderDiagnostics(noData)}
       ${renderIndicators(indicators, options)}
       ${renderFindingsSections(indicators.filter(({ id }) => id !== 'unusedCode'))}
+      ${renderUpgradeImpact(result?.upgradeImpact ?? options.upgradeImpact)}
       ${renderImportMap(result?.importMap)}
       ${knip === undefined ? '' : renderFindingsSections([knip])}
       ${renderOverviewDetails(indicators, options)}

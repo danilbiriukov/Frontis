@@ -17,6 +17,7 @@ const HELP = `frontis: аудит фронтенд-проекта с резул�
 Опции run:
   --open, -o           открыть HTML-отчёт в браузере после завершения
   --fail-on plan|fix   вернуть код 1, если статус достиг указанного порога
+  --upgrade пакет@версия  проверить влияние обновления npm-пакета
 
 Коды выхода:
   0  результат записан или отчёт открыт
@@ -79,6 +80,15 @@ async function main(argv: string[]): Promise<number> {
           return 2;
         }
         options.failOn = threshold;
+      } else if (arg === '--upgrade') {
+        const value = args.next().value;
+        const { parseUpgradeTarget } = await import('./collectors/upgrade-impact.js');
+        const target = value === undefined ? undefined : parseUpgradeTarget(value);
+        if (target === undefined || options.upgrade !== undefined) {
+          console.error('Для --upgrade один раз укажите имя пакета и точную версию, например zod@4.0.0.');
+          return 2;
+        }
+        options.upgrade = target;
       } else {
         return unknownArgument(arg);
       }

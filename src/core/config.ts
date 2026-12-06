@@ -1,4 +1,4 @@
-import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { ConfigError } from './errors.js';
 
 export const MODULE_NAMES = [
@@ -20,6 +20,11 @@ export interface ModuleConfig {
   enabled?: boolean;
   /** Ограничение времени для модуля, мс. По умолчанию берётся общий timeoutMs. */
   timeoutMs?: number;
+}
+
+export interface LintModuleConfig extends ModuleConfig {
+  /** Шаблоны файлов, которые ESLint должен проверить. Пути от корня проекта. */
+  expectedFiles?: string | string[];
 }
 
 export interface FrontisConfig {
@@ -50,7 +55,7 @@ export interface FrontisConfig {
     };
   };
   /** Переопределение настроек модулей. */
-  modules?: { [name in ModuleName]?: ModuleConfig };
+  modules?: { [name in Exclude<ModuleName, 'lint'>]?: ModuleConfig } & { lint?: LintModuleConfig };
 }
 
 export interface ResolvedModuleConfig {
@@ -75,7 +80,9 @@ export interface ResolvedConfig {
   timeoutMs: number;
   testCommand: string | undefined;
   thresholds: Thresholds;
-  modules: Record<ModuleName, ResolvedModuleConfig>;
+  modules: Record<ModuleName, ResolvedModuleConfig> & {
+    lint: ResolvedModuleConfig & { expectedFiles?: string[] };
+  };
 }
 
 export function defineConfig(config: FrontisConfig): FrontisConfig {
@@ -97,6 +104,7 @@ const THRESHOLD_KEYS = ['coverage', 'buildSize'];
 const COVERAGE_KEYS = ['warn', 'target'];
 const BUILD_SIZE_KEYS = ['maxMb'];
 const MODULE_KEYS = ['enabled', 'timeoutMs'];
+const LINT_KEYS = [...MODULE_KEYS, 'expectedFiles'];
 
 const TIMEOUT_MIN = 1000;
 const TIMEOUT_MAX = 600_000;
@@ -246,6 +254,19 @@ function checkThresholds(fields: Fields, checker: Checker): Thresholds {
   return { coverage: { warn, target }, buildSize: { maxMb } };
 }
 
+function checkPatterns(value: unknown, path: string, checker: Checker): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const patterns = typeof value === 'string' ? [value] : value;
+  if (Array.isArray(patterns) && patterns.length > 0 &&
+      patterns.every((pattern) => typeof pattern === 'string' && pattern !== '' && !isAbsolute(pattern))) {
+    return patterns;
+  }
+  checker.fail(path, 'ожидался относительный шаблон пути или непустой массив шаблонов', value);
+  return undefined;
+}
+
 function checkModules(fields: Fields, timeoutMs: number, checker: Checker): ResolvedConfig['modules'] {
   checker.unknownKeys(fields, MODULE_NAMES, 'modules.', 'неизвестный модуль');
 
@@ -257,7 +278,7 @@ function checkModules(fields: Fields, timeoutMs: number, checker: Checker): Reso
       checker.fail(path, 'ожидался объект', value);
       return { enabled: true, timeoutMs };
     }
-    checker.unknownKeys(value, MODULE_KEYS, `${path}.`, 'неизвестное поле');
+    checker.unknownKeys(value, name === 'lint' ? LINT_KEYS : MODULE_KEYS, `${path}.`, 'неизвестное поле');
     return {
       enabled: checker.boolean(value, 'enabled', `${path}.enabled`, true),
       timeoutMs: checker.timeout(value, 'timeoutMs', `${path}.timeoutMs`, timeoutMs),
@@ -266,12 +287,14 @@ function checkModules(fields: Fields, timeoutMs: number, checker: Checker): Reso
 
   // Перечисление вместо цикла по MODULE_NAMES: так TypeScript сам проверяет,
   // что заполнены все модули, без приведения типа
+  const lint = fields['lint'];
+  const expectedFiles = isFields(lint) ? checkPatterns(lint['expectedFiles'], 'modules.lint.expectedFiles', checker) : undefined;
   return {
     'project-info': resolveModule('project-info'),
     outdated: resolveModule('outdated'),
     audit: resolveModule('audit'),
     knip: resolveModule('knip'),
-    lint: resolveModule('lint'),
+    lint: { ...resolveModule('lint'), ...(expectedFiles === undefined ? {} : { expectedFiles }) },
     prettier: resolveModule('prettier'),
     coverage: resolveModule('coverage'),
     'node-version': resolveModule('node-version'),

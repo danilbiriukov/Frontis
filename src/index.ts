@@ -26,6 +26,7 @@ export type {
 export { defineConfig, MODULE_NAMES } from './core/config.js';
 export type {
   FrontisConfig,
+  LintModuleConfig,
   ModuleConfig,
   ModuleName,
   ResolvedConfig,

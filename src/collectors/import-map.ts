@@ -151,6 +151,26 @@ async function readSource(projectDir: string, file: string, signal?: AbortSignal
   }
 }
 
+export async function* projectSources(context: CollectorContext, extensions = SOURCE_EXTENSIONS) {
+  const { signal } = context;
+  const projectDir = await realpath(context.projectDir).catch(() => undefined);
+  if (projectDir === undefined) {
+    return;
+  }
+  const listed = (await gitFiles({ projectDir, signal })) ?? (await walkFiles(projectDir, signal));
+  signal?.throwIfAborted();
+  const sources = listed
+    .filter((file) => extensions.test(file) && !file.split('/').slice(0, -1).some(skippedDirectory))
+    .sort();
+  for (const file of sources) {
+    signal?.throwIfAborted();
+    const source = await readSource(projectDir, file, signal);
+    if (source !== undefined) {
+      yield { file, path: join(projectDir, file), source };
+    }
+  }
+}
+
 export function createImportMapCollector(options: ImportMapOptions): Collector<ImportMapData> {
   return async (context) => {
     if (options.packages === undefined) {
@@ -167,27 +187,13 @@ export function createImportMapCollector(options: ImportMapOptions): Collector<I
       return { status: 'ok', data: { packages: [], scannedFiles: 0 }, findings: [] };
     }
 
-    const { signal } = context;
-    const projectDir = await realpath(context.projectDir).catch(() => undefined);
-    if (projectDir === undefined) {
-      return NO_SOURCES;
-    }
-    const listed = (await gitFiles({ projectDir, signal })) ?? (await walkFiles(projectDir, signal));
-    signal?.throwIfAborted();
-    const sources = listed
-      .filter((file) => SOURCE_EXTENSIONS.test(file) && !file.split('/').slice(0, -1).some(skippedDirectory))
-      .sort();
     const names = selected.map(({ name }) => name);
     const imports = new Map<string, ImportMapData['packages'][number]['imports']>(names.map((name) => [name, []]));
     let scannedFiles = 0;
-    for (const file of sources) {
-      signal?.throwIfAborted();
-      const source = await readSource(projectDir, file, signal);
-      if (source !== undefined) {
-        scannedFiles += 1;
-        for (const { name, line, specifier } of findImports(source, names)) {
-          imports.get(name)?.push({ file, line, specifier });
-        }
+    for await (const { file, source } of projectSources(context)) {
+      scannedFiles += 1;
+      for (const { name, line, specifier } of findImports(source, names)) {
+        imports.get(name)?.push({ file, line, specifier });
       }
     }
     if (scannedFiles === 0) {
