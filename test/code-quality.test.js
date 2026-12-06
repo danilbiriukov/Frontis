@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { reportSchema } from '@code-pushup/models';
 import { runGuardedPlugins } from '../dist/core/plugin-guard.js';
@@ -268,4 +268,38 @@ test('при сбое ESLint ожидаемая область отмечена 
   assert.match(lint.details.lintScope.reason, /недоступны/);
   const html = await readFile(join(dir, '.frontis', 'report.html'), 'utf8');
   assert.match(html, /пропуски в ожидаемой области неизвестны/);
+});
+
+test('ожидаемая область ESLint ограничена корнем проекта', async (t) => {
+  const dir = await project(t, {
+    'eslint.config.mjs': `export default [${ignoreConfigFiles}];\n`,
+    'src/index.js': 'export const value = 1;\n',
+  });
+  const neighbor = await mkdtemp(join(dirname(dir), 'frontis-quality-neighbor-'));
+  t.after(() => rm(neighbor, { recursive: true, force: true }));
+  await writeFile(join(neighbor, 'outside.js'), 'export const outside = 1;\n');
+  const patterns = ['src/**/*.js', `{..,src}/${basename(neighbor)}/*.js`];
+  await writeFile(join(dir, 'frontis.config.mjs'), `export default ${JSON.stringify({
+    modules: { ...isolated, prettier: disabled, lint: { expectedFiles: patterns } },
+  })};\n`);
+  const runResult = run(dir);
+  assert.equal(runResult.status, 0, runResult.stderr);
+  const { lint } = codeQuality(await runResult.json('result.json'));
+  assert.deepEqual(lint.details.lintScope, { patterns, expectedFiles: 1, checkedFiles: 1, skippedFiles: [] });
+});
+
+test('ожидаемая область ESLint сохраняет список, если все файлы пропущены', async (t) => {
+  const dir = await project(t, {
+    'eslint.config.mjs': "export default [{ ignores: ['**/*'] }];\n",
+    '.prettierrc': '{}\n',
+    'src/index.js': 'export const value = 1;\n',
+  }, { prettier: true, lint: { expectedFiles: 'src/**/*.js' } });
+  const runResult = run(dir);
+  assert.equal(runResult.status, 0, runResult.stderr);
+  const { lint } = codeQuality(await runResult.json('result.json'));
+  assert.equal(lint.status, 'no-data');
+  assert.equal(lint.code, 'no-files');
+  assert.deepEqual(lint.details.lintScope, {
+    patterns: ['src/**/*.js'], expectedFiles: 1, checkedFiles: 0, skippedFiles: ['src/index.js'],
+  });
 });

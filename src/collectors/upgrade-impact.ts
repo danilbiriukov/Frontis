@@ -68,11 +68,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function matches(version: string, range: string): UpgradeRequirement['status'] {
+function matches(version: string, range: string, includePrerelease = false): UpgradeRequirement['status'] {
   if (validRange(range) === null) {
     return 'unknown-range';
   }
-  return satisfies(version, range, { includePrerelease: true }) ? 'satisfied' : 'incompatible';
+  return satisfies(version, range, { includePrerelease }) ? 'satisfied' : 'incompatible';
 }
 
 export function checkRequirements(
@@ -84,7 +84,7 @@ export function checkRequirements(
   const engines = manifest.engines;
   if (isRecord(engines) && typeof engines.node === 'string') {
     const range = engines.node;
-    items.push({ kind: 'node', name: 'Node.js', range, installedVersion: nodeVersion, status: matches(nodeVersion, range) });
+    items.push({ kind: 'node', name: 'Node.js', range, installedVersion: nodeVersion, status: matches(nodeVersion, range, true) });
   }
   const peers = isRecord(manifest.peerDependencies) ? manifest.peerDependencies : {};
   const meta = isRecord(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta : {};

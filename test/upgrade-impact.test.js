@@ -226,3 +226,13 @@ test('требования целевой версии сверяются с Nod
     .map(({ status }) => status), ['unknown-range']);
   assert.deepEqual(checkRequirements({}, '22.0.0', () => undefined), []);
 });
+
+test('предварительный выпуск peer-зависимости учитывается только в явном диапазоне', () => {
+  const items = checkRequirements({
+    peerDependencies: { stable: '^18.0.0', preview: '^18.1.0-rc.1' },
+  }, process.versions.node, () => '18.1.0-rc.1');
+  assert.deepEqual(items.map(({ name, status }) => [name, status]), [
+    ['preview', 'satisfied'],
+    ['stable', 'incompatible'],
+  ]);
+});

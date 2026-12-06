@@ -255,7 +255,9 @@ function checkThresholds(fields: Fields, checker: Checker): Thresholds {
 }
 
 function checkPatterns(value: unknown, path: string, checker: Checker): string[] | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined) {
+    return undefined;
+  }
   const patterns = typeof value === 'string' ? [value] : value;
   if (Array.isArray(patterns) && patterns.length > 0 &&
       patterns.every((pattern) => typeof pattern === 'string' && pattern !== '' && !isAbsolute(pattern))) {

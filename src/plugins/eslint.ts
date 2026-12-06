@@ -1,4 +1,4 @@
-import { glob } from 'node:fs/promises';
+import { glob, lstat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import eslintPlugin from '@code-pushup/eslint-plugin';
@@ -54,12 +54,24 @@ function isIgnoredResult({ messages }: ESLint.LintResult): boolean {
 }
 
 async function expectedScope(cwd: string, patterns: string[], results: ESLint.LintResult[]): Promise<AuditOutput[]> {
-  const checked = new Set(results.filter((result) => !isIgnoredResult(result)).map(({ filePath }) => pathKey(filePath)));
+  const checked = new Set(results.map(({ filePath }) => pathKey(filePath)));
   const expected = new Map<string, string>();
-  const entries = glob(patterns, { cwd, withFileTypes: true, exclude: ({ name }) => scopeExcludedDirs.has(name) });
-  for await (const entry of entries) {
-    if (entry.isFile()) {
-      const file = join(entry.parentPath, entry.name);
+  const exclude = (path: string) => {
+    const fromRoot = relative(cwd, resolve(cwd, path));
+    return isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith(`..${sep}`) ||
+      scopeExcludedDirs.has(basename(path));
+  };
+  for await (const entry of glob(patterns, { cwd, exclude })) {
+    if (exclude(entry)) {
+      continue;
+    }
+    const file = resolve(cwd, entry);
+    const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+        throw error;
+      }
+    });
+    if (info?.isFile()) {
       expected.set(pathKey(file), relative(cwd, file).split(sep).join('/'));
     }
   }
@@ -132,7 +144,7 @@ async function officialMetadata(options: Options, flat: boolean, files: string[]
   }
 }
 
-function eslint10Metadata(): Omit<PluginConfig, 'runner'> {
+function baseEslintMetadata(): Omit<PluginConfig, 'runner'> {
   const { name: packageName, version } = createRequire(import.meta.url)('@code-pushup/eslint-plugin/package.json') as {
     name: string;
     version: string;
@@ -210,11 +222,12 @@ export async function prepare(options: Options): Promise<PluginConfig | PluginPr
     )) {
       return coverageUnconfirmed;
     }
-    const results = flat ? raw : (await Promise.all(raw.map(async (result) =>
+    const candidates = flat ? raw : (await Promise.all(raw.map(async (result) =>
       await eslint.isPathIgnored(result.filePath) ? undefined : result
     ))).filter((result) => result !== undefined);
+    const results = candidates.filter((result) => !isIgnoredResult(result));
     const files = [...new Set(results.map(({ filePath }) => filePath))];
-    if (files.length === 0) {
+    if (files.length === 0 && options.expectedFiles === undefined) {
       return { code: 'no-files', reason: 'ESLint не проверил ни одного файла.', action: verifyFiles };
     }
     const rules = await readRules(eslint, results);
@@ -222,7 +235,7 @@ export async function prepare(options: Options): Promise<PluginConfig | PluginPr
       return coverageUnconfirmed;
     }
 
-    const plugin = major === 10 ? eslint10Metadata() : await officialMetadata(options, flat, files);
+    const plugin = major === 10 || files.length === 0 ? baseEslintMetadata() : await officialMetadata(options, flat, files);
     const auditBySlug = new Map(plugin.audits.map((audit) => [audit.slug, audit]));
     const ruleResults = results.map((result) => ({
       ...result,
