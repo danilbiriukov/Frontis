@@ -31,9 +31,9 @@
     "@types/node": "22.20.5",
     "@types/semver": "7.8.0",
     "eslint10": "npm:eslint@10.15.0",
-    "knip": "6.50.0",
+    "knip": "6.55.0",
     "oxlint": "1.97.0",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "typescript": "7.0.2"
   },
   "dependencies": {
