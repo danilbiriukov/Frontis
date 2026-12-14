@@ -73,10 +73,10 @@
   "overrides": {
     "@code-pushup/utils": {
       "simple-git": "4.0.2",
-      "glob": "14.0.4"
+      "glob": "14.0.6"
     },
     "@code-pushup/eslint-plugin": {
-      "glob": "14.0.4"
+      "glob": "14.0.6"
     }
   }
 }
